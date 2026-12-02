@@ -15,19 +15,24 @@ UTC (or manually, from the Actions tab). It takes the current commit of PAL
 3. names the release after today's date (UTC): tag `nightly-<date>`;
 4. advances the `pal` branch (the release branch) to that commit, pushes it as
    branch `pal-<date>` too, builds and tests the packages with PAL's scripts
-   (as PAL's `package.yml` does), and creates the release.
+   (as PAL's `package.yml` does), and creates the release, with the sources of
+   PAL (`pal-src-<commit>.tar.gz`), tagging the `pal` branch.
+
+## The `pal` branch
+
+The `pal` branch has no files of PAL: only a git submodule, `pal`, of PAL
+(and its `.gitmodules`). Each nightly release adds a commit to it, which
+advances the submodule to PAL `main`, and tags it. So GitHub's "Source code"
+archives of a release do not have PAL's sources, but the release has them as
+an asset; or, to get them with git:
+
+```sh
+git clone --branch nightly-<date> --recurse-submodules https://github.com/<owner>/pal-nightly.git
+```
 
 ## Setup
 
-Reading PAL needs no token (it is public). Writing PAL's commits to this
-repository (branches `pal` and `pal-<date>`) does: when they change PAL's own
-GitHub workflow files (`.github/workflows/`), GitHub requires the Workflows
-permission on this repository, which `GITHUB_TOKEN` never has. Set the
-`PAL_NIGHTLY_TOKEN` repository secret to a fine-grained personal access token
-(or GitHub App token) for this repository only, with the Contents (read and
-write) and Workflows (read and write) permissions; it needs no access to PAL.
-Without it, the workflow uses `GITHUB_TOKEN`.
-
-Pushes with such a token trigger PAL's own workflows (its CI) on the pushed
-branches: the workflow disables, in this repository, PAL's workflows that GitHub
-knows of.
+None: the workflow only needs its `GITHUB_TOKEN` (with the Contents write
+permission, which the workflow requests), as it pushes only submodule commits
+to this repository, and only reads PAL (public). Pushes with `GITHUB_TOKEN`
+trigger no workflow.

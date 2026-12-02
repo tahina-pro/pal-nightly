@@ -4,13 +4,15 @@ name: PAL nightly
 # nightly:
 #
 # 1. If the latest release of this repository is PAL main already, stop
-#    (successfully). PAL main is fetched once, by the prepare job: all jobs
-#    use its commit (needs.prepare.outputs.sha).
+#    (successfully). The commit of PAL main is taken once, by the prepare job:
+#    all jobs use it (needs.prepare.outputs.sha).
 # 2. Fail if PAL main does not pin the latest F* nightly (FStarLang/FStar-nightly).
 # 3. Name the release after today's date (UTC): tag nightly-<date>.
-# 4. Advance the pal branch (the release branch) to PAL main, and push it as
-#    branch pal-<date> too; build the packages of PAL for each platform with
-#    PAL's scripts, test them, and release them.
+# 4. Advance the pal branch (the release branch: only a submodule, pal, of
+#    PAL) to PAL main, and push it as branch pal-<date> too; build the packages
+#    of PAL for each platform with PAL's scripts, test them, and release them,
+#    with the sources of PAL (which GitHub's source archives of the release, of
+#    the pal branch, do not include), tagging the pal branch.
 #
 # Steps 1 to 3 and the pushes of 4 are .github/scripts/prepare.sh. The build
 # and test jobs follow PAL's .github/workflows/package.yml (the pinned F*
@@ -22,13 +24,6 @@ name: PAL nightly
 # UTC). So run at 20:17 UTC, late enough that no F* nightly comes out after
 # PAL's on the same day, and early enough that a delayed scheduled run still
 # starts before midnight.
-#
-# Tokens: reading PAL needs none. Pushing PAL's commits to this repository
-# (branches pal and pal-<date>) needs, when they change PAL's own workflow
-# files, the Workflows permission on this repository, which GITHUB_TOKEN never
-# has: set the PAL_NIGHTLY_TOKEN secret to a token for this repository only
-# with Contents (read and write) and Workflows permissions. Without it,
-# GITHUB_TOKEN is used.
 
 on:
   schedule:
@@ -37,7 +32,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: pal-nightly
@@ -57,11 +51,9 @@ jobs:
       date: ${{ steps.prepare.outputs.date }}
       tag: ${{ steps.prepare.outputs.tag }}
       branch: ${{ steps.prepare.outputs.branch }}
+      commit: ${{ steps.prepare.outputs.commit }}
     steps:
     - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        token: ${{ secrets.PAL_NIGHTLY_TOKEN || github.token }}
 
     - name: Check PAL main and F* nightly, push the branches
       id: prepare
@@ -69,6 +61,22 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
       run: ./.github/scripts/prepare.sh
+
+    - name: Make the source archive of PAL
+      if: steps.prepare.outputs.proceed == 'true'
+      env:
+        SHA: ${{ steps.prepare.outputs.sha }}
+      run: |
+        mkdir dist
+        name="pal-src-${SHA:0:7}"
+        git archive --format=tar.gz --prefix="$name/" -o "dist/$name.tar.gz" "$SHA"
+        (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+    - uses: actions/upload-artifact@v4
+      if: steps.prepare.outputs.proceed == 'true'
+      with:
+        name: pal-src
+        path: dist/
 
   build:
     # The package runs on glibc >= the build host's: build on the oldest
@@ -79,6 +87,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - name: Install clang
@@ -118,6 +127,7 @@ jobs:
 
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - uses: actions/download-artifact@v4
@@ -141,6 +151,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - name: Install LLVM
@@ -180,6 +191,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - uses: actions/download-artifact@v4
@@ -206,6 +218,7 @@ jobs:
 
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - uses: msys2/setup-msys2@v2
@@ -254,6 +267,7 @@ jobs:
 
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - uses: msys2/setup-msys2@v2
@@ -283,6 +297,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        repository: FStarLang/pal
         ref: ${{ needs.prepare.outputs.sha }}
 
     - name: Set INCLUDE to the MSVC and Windows SDK headers
@@ -318,9 +333,10 @@ jobs:
 
     - name: Create the release
       env:
-        GH_TOKEN: ${{ secrets.PAL_NIGHTLY_TOKEN || github.token }}
+        GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         SHA: ${{ needs.prepare.outputs.sha }}
+        COMMIT: ${{ needs.prepare.outputs.commit }}
         FSTAR: ${{ needs.prepare.outputs.fstar }}
         DATE: ${{ needs.prepare.outputs.date }}
         TAG: ${{ needs.prepare.outputs.tag }}
@@ -328,11 +344,15 @@ jobs:
       run: |
         ls -l dist
         shopt -s nullglob
+        srcs=(dist/pal-src-*.tar.gz)
         pkgs=(dist/pal-*.tar.gz dist/pal-*.zip)
-        n=${#pkgs[@]}
+        n=$(( ${#pkgs[@]} - ${#srcs[@]} ))
         [[ "$n" == 4 ]] || { echo "::error::expected 4 packages, found $n"; exit 1; }
+        [[ ${#srcs[@]} == 1 ]] || { echo "::error::expected 1 source archive, found ${#srcs[@]}"; exit 1; }
         cat > notes.md <<EOF
-        PAL nightly $DATE: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA) (branches \`pal\` and \`$BRANCH\` of this repository), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
+        PAL nightly $DATE: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
+
+        The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.
         EOF
-        gh release create "$TAG" --repo "$REPO" --target "$SHA" \
+        gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
           --title "PAL nightly $DATE" --notes-file notes.md --latest dist/*
