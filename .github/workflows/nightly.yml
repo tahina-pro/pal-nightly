@@ -1,0 +1,336 @@
+name: PAL nightly
+
+# Releases binary packages of PAL (https://github.com/FStarLang/pal) main,
+# nightly:
+#
+# 1. If the latest release of this repository is PAL main already, stop
+#    (successfully). PAL main is fetched once, by the prepare job: all jobs
+#    use its commit (needs.prepare.outputs.sha).
+# 2. Fail if PAL main does not pin the latest F* nightly (FStarLang/FStar-nightly).
+# 3. Name the release after today's date (UTC): tag nightly-<date>.
+# 4. Advance the pal branch (the release branch) to PAL main, and push it as
+#    branch pal-<date> too; build the packages of PAL for each platform with
+#    PAL's scripts, test them, and release them.
+#
+# Steps 1 to 3 and the pushes of 4 are .github/scripts/prepare.sh. The build
+# and test jobs follow PAL's .github/workflows/package.yml (the pinned F*
+# nightly, opt/install-fstar.sh): keep them in sync with it.
+#
+# Schedule: F*'s nightly-schedule.yml dispatches its nightly build at 00:00
+# UTC, and the F* nightly, tagged with its publication date (UTC), was
+# published by 09:00 UTC for 197 of the latest 200 nightlies (all by 17:30
+# UTC). So run at 20:17 UTC, late enough that no F* nightly comes out after
+# PAL's on the same day, and early enough that a delayed scheduled run still
+# starts before midnight.
+#
+# Tokens: pushing PAL commits that change PAL's workflow files needs a token
+# with the "workflows" permission, which GITHUB_TOKEN never has: set the
+# PAL_NIGHTLY_TOKEN secret to a token with Contents (read and write) and
+# Workflows permissions on this repository. Without it, GITHUB_TOKEN is used.
+
+on:
+  schedule:
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: pal-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  LLVM_MAJOR: 23
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      proceed: ${{ steps.prepare.outputs.proceed }}
+      sha: ${{ steps.prepare.outputs.sha }}
+      fstar: ${{ steps.prepare.outputs.fstar }}
+      date: ${{ steps.prepare.outputs.date }}
+      tag: ${{ steps.prepare.outputs.tag }}
+      branch: ${{ steps.prepare.outputs.branch }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        token: ${{ secrets.PAL_NIGHTLY_TOKEN || github.token }}
+
+    - name: Check PAL main and F* nightly, push the branches
+      id: prepare
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+      run: ./.github/scripts/prepare.sh
+
+  build:
+    # The package runs on glibc >= the build host's: build on the oldest
+    # supported Ubuntu.
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - name: Install clang
+      run: |
+        wget https://apt.llvm.org/llvm.sh
+        chmod +x llvm.sh
+        sudo ./llvm.sh "$LLVM_MAJOR"
+        sudo apt update
+        sudo apt install -y "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR-dev" "libclang-cpp$LLVM_MAJOR-dev" g++ \
+          "clang-tools-$LLVM_MAJOR" "libclang-$LLVM_MAJOR-dev" patchelf
+
+    - name: Install Rust
+      run: rustup update stable && rustup default stable
+
+    - name: Install F*
+      run: ./opt/install-fstar.sh --dest "$RUNNER_TEMP/fstar" --no-link
+
+    - name: Build package
+      run: make package PACKAGE_OPTS="--fstar $RUNNER_TEMP/fstar"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: pal-linux-x86_64
+        path: dist/pal-*.tar.gz*
+
+  test:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12']
+    container: ${{ matrix.image }}
+    steps:
+    - name: Install test prerequisites (no LLVM, no F*)
+      run: apt-get update && apt-get install -y make libc6-dev
+
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: pal-linux-x86_64
+        path: dist
+
+    - name: Test package (translate and verify)
+      run: VERIFY=1 make package-test
+
+  macos:
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { runner: macos-26, arch: arm64 }
+        - { runner: macos-26-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - name: Install LLVM
+      run: |
+        brew install llvm
+        echo "LLVM_CONFIG=$(brew --prefix llvm)/bin/llvm-config" >> "$GITHUB_ENV"
+
+    - name: Install Rust
+      run: rustup update stable && rustup default stable
+
+    # fstar.exe links Homebrew's gmp and zstd, which package.sh bundles next
+    # to it.
+    - name: Install the libraries that F* links
+      run: brew install gmp zstd
+
+    - name: Install F*
+      run: ./opt/install-fstar.sh --dest "$RUNNER_TEMP/fstar" --no-link
+
+    - name: Build package
+      run: make package PACKAGE_OPTS="--fstar $RUNNER_TEMP/fstar"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: pal-macos-${{ matrix.arch }}
+        path: dist/pal-*.tar.gz*
+
+  macos-test:
+    # Fresh runners, without Homebrew's LLVM or F*.
+    needs: [prepare, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { runner: macos-26, arch: arm64 }
+        - { runner: macos-26-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: pal-macos-${{ matrix.arch }}
+        path: dist
+
+    - name: Test package (translate and verify)
+      run: VERIFY=1 make package-test
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - name: Check out with symlinks and LF line endings
+      shell: pwsh
+      run: |
+        git config --global core.symlinks true
+        git config --global core.autocrlf false
+
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        update: true
+        install: >-
+          make git python zip unzip
+          mingw-w64-ucrt-x86_64-rust
+          mingw-w64-ucrt-x86_64-clang
+          mingw-w64-ucrt-x86_64-llvm
+          mingw-w64-ucrt-x86_64-clang-tools-extra
+
+    - name: Configure MSYS2 git like the checkout
+      run: |
+        git config --global --add safe.directory "$PWD"
+        git config --global core.symlinks true
+        git config --global core.autocrlf false
+        git status --short
+
+    - name: Install F*
+      run: ./opt/install-fstar.sh --dest "$(cygpath -u "$RUNNER_TEMP")/fstar" --no-link
+
+    - name: Build package
+      run: make package PACKAGE_OPTS="--fstar $(cygpath -u "$RUNNER_TEMP")/fstar"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: pal-windows-x86_64
+        path: dist/pal-*.zip*
+
+  windows-test:
+    # MSYS2 tools (make, unzip) and the MinGW-w64 C library headers, but no
+    # clang, LLVM, gcc or F*.
+    needs: [prepare, windows]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - name: Check out with symlinks and LF line endings
+      shell: pwsh
+      run: |
+        git config --global core.symlinks true
+        git config --global core.autocrlf false
+
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        install: make unzip mingw-w64-ucrt-x86_64-headers
+
+    - name: Point pal.exe to the MinGW-w64 headers
+      run: echo "PAL_SYSROOT=$(cygpath -m "$MINGW_PREFIX")" >> "$GITHUB_ENV"
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: pal-windows-x86_64
+        path: dist
+
+    - name: Test package (translate and verify)
+      run: VERIFY=1 make package-test
+
+  windows-msvc-test:
+    # Windows without MSYS2: the C library headers of MSVC and the Windows SDK,
+    # and PAL's PowerShell test driver.
+    needs: [prepare, windows]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - name: Set INCLUDE to the MSVC and Windows SDK headers
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * `
+          -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vs) { throw 'no Visual Studio with the MSVC x64 tools' }
+        $include = cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" |
+          Select-String '^INCLUDE=' | Select-Object -First 1
+        if (-not $include) { throw 'vcvars64.bat did not set INCLUDE' }
+        Write-Host $include.Line
+        $include.Line >> $env:GITHUB_ENV
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: pal-windows-x86_64
+        path: dist
+
+    - name: Test package (translate and verify)
+      run: ./opt/package-test.ps1 (Get-Item dist/pal-*.zip).FullName -Target x86_64-pc-windows-msvc
+
+  release:
+    # Only if all the packages were built and tested.
+    needs: [prepare, test, macos-test, windows-test, windows-msvc-test]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: pal-*
+        path: dist
+        merge-multiple: true
+
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ secrets.PAL_NIGHTLY_TOKEN || github.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ needs.prepare.outputs.sha }}
+        FSTAR: ${{ needs.prepare.outputs.fstar }}
+        DATE: ${{ needs.prepare.outputs.date }}
+        TAG: ${{ needs.prepare.outputs.tag }}
+        BRANCH: ${{ needs.prepare.outputs.branch }}
+      run: |
+        ls -l dist
+        shopt -s nullglob
+        pkgs=(dist/pal-*.tar.gz dist/pal-*.zip)
+        n=${#pkgs[@]}
+        [[ "$n" == 4 ]] || { echo "::error::expected 4 packages, found $n"; exit 1; }
+        cat > notes.md <<EOF
+        PAL nightly $DATE: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA) (branches \`pal\` and \`$BRANCH\` of this repository), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
+        EOF
+        gh release create "$TAG" --repo "$REPO" --target "$SHA" \
+          --title "PAL nightly $DATE" --notes-file notes.md --latest dist/*
