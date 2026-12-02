@@ -19,12 +19,14 @@ UTC (or manually, from the Actions tab). It takes the current commit of PAL
 
 ## Setup
 
-Pushing PAL commits that change PAL's GitHub workflow files needs a token with
-the Workflows permission, which `GITHUB_TOKEN` never has. Set the
+Reading PAL needs no token (it is public). Writing PAL's commits to this
+repository (branches `pal` and `pal-<date>`) does: when they change PAL's own
+GitHub workflow files (`.github/workflows/`), GitHub requires the Workflows
+permission on this repository, which `GITHUB_TOKEN` never has. Set the
 `PAL_NIGHTLY_TOKEN` repository secret to a fine-grained personal access token
-(or GitHub App token) for this repository with the Contents (read and write)
-and Workflows (read and write) permissions. Without it, the workflow uses
-`GITHUB_TOKEN`.
+(or GitHub App token) for this repository only, with the Contents (read and
+write) and Workflows (read and write) permissions; it needs no access to PAL.
+Without it, the workflow uses `GITHUB_TOKEN`.
 
 Pushes with such a token trigger PAL's own workflows (its CI) on the pushed
 branches: the workflow disables, in this repository, PAL's workflows that GitHub

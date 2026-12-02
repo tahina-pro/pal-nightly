@@ -23,10 +23,12 @@ name: PAL nightly
 # PAL's on the same day, and early enough that a delayed scheduled run still
 # starts before midnight.
 #
-# Tokens: pushing PAL commits that change PAL's workflow files needs a token
-# with the "workflows" permission, which GITHUB_TOKEN never has: set the
-# PAL_NIGHTLY_TOKEN secret to a token with Contents (read and write) and
-# Workflows permissions on this repository. Without it, GITHUB_TOKEN is used.
+# Tokens: reading PAL needs none. Pushing PAL's commits to this repository
+# (branches pal and pal-<date>) needs, when they change PAL's own workflow
+# files, the Workflows permission on this repository, which GITHUB_TOKEN never
+# has: set the PAL_NIGHTLY_TOKEN secret to a token for this repository only
+# with Contents (read and write) and Workflows permissions. Without it,
+# GITHUB_TOKEN is used.
 
 on:
   schedule:
