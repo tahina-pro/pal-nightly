@@ -5,15 +5,20 @@
 # 1. Take the commit of PAL main once and for all: it is the one of the whole
 #    release. If the latest release of this repository is already that commit
 #    (the pal submodule of its tag), there is nothing to do (proceed=false).
-# 2. Fail if the F* nightly that PAL pins (opt/install-fstar.sh) is not the
-#    latest F* nightly.
-# 3. Name the release after today's date (UTC): tag nightly-<date>.
+# 2. Take the F* nightly that PAL pins (opt/install-fstar.sh), nightly-<date>:
+#    fail if it is not an F* nightly release, or if it is older than the one
+#    that the latest release pins (the versions would go backwards).
+# 3. Name the release after the date of that F* nightly, so that PAL
+#    nightly-<date> always bundles F* nightly-<date>, whenever the release is
+#    made and whenever F* nightlies come out: version <date>, or <date>.<n>
+#    (n = 1, 2, ...) if there are releases of that F* nightly already; tag
+#    nightly-<version>.
 # 4. Advance the release branch (pal: only a submodule, pal, of PAL, and its
 #    .gitmodules) to the commit, with a new commit unless it is there already,
-#    and push it as a new branch pal-<date> too.
+#    and push it as a new branch pal-<version> too.
 #
-# Outputs (to $GITHUB_OUTPUT): proceed, sha (of PAL), fstar, date, tag, branch,
-#   commit (of the release branch, to tag).
+# Outputs (to $GITHUB_OUTPUT): proceed, sha (of PAL), fstar, version, tag,
+#   branch, commit (of the release branch, to tag).
 #
 # Environment: REPO (owner/name of this repository, required), GH_TOKEN (for
 #   the GitHub API), PAL_URL, PAL_BRANCH, FSTAR_NIGHTLY_REPO, RELEASE_BRANCH,
@@ -68,25 +73,41 @@ fi
 
 # --- 2. The F* nightly ------------------------------------------------------------
 
-git fetch --no-tags --depth 1 "$PAL_URL" "$SHA"
-FSTAR="$(git show "$SHA:opt/install-fstar.sh" |
-    sed -nE 's/.*--nightly.*--version +([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p' | head -1)"
-[[ -n "$FSTAR" ]] || error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $SHA"
-FSTAR="nightly-$FSTAR"
-fstar_latest="$(gh api "repos/$FSTAR_NIGHTLY_REPO/releases/latest" --jq .tag_name)"
-echo "F* nightly: $FSTAR in PAL, latest $fstar_latest"
-[[ "$FSTAR" == "$fstar_latest" ]] ||
-    error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, but the latest F* nightly is $fstar_latest"
+# The date of the F* nightly that PAL commit $1 pins.
+fstar_date() {
+    git fetch --no-tags --depth 1 "$PAL_URL" "$1" >&2
+    git show "$1:opt/install-fstar.sh" |
+        sed -nE 's/.*--nightly.*--version +([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p' | head -1
+}
+
+FSTAR_DATE="$(fstar_date "$SHA")"
+[[ -n "$FSTAR_DATE" ]] || error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $SHA"
+FSTAR="nightly-$FSTAR_DATE"
+echo "F* nightly: $FSTAR"
+gh api "repos/$FSTAR_NIGHTLY_REPO/releases/tags/$FSTAR" --jq .tag_name >/dev/null ||
+    error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, which is not a release of $FSTAR_NIGHTLY_REPO"
+if [[ -n "$latest_sha" ]]; then
+    latest_fstar_date="$(fstar_date "$latest_sha")"
+    [[ -n "$latest_fstar_date" ]] ||
+        error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $latest_sha (release $latest)"
+    echo "The latest release, $latest, uses F* nightly-$latest_fstar_date"
+    [[ ! "$FSTAR_DATE" < "$latest_fstar_date" ]] ||
+        error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, older than nightly-$latest_fstar_date of the latest release, $latest"
+fi
 output fstar "$FSTAR"
 
 # --- 3. The release name ------------------------------------------------------------
 
-DATE="$(date -u +%F)"
-TAG="nightly-$DATE"
-BRANCH="$RELEASE_BRANCH-$DATE"
-[[ -z "$(git ls-remote --tags "$REMOTE" "refs/tags/$TAG")" ]] ||
-    error "tag $TAG already exists: there is already a nightly release for today"
-output date "$DATE"
+VERSION="$FSTAR_DATE"
+n=0
+while [[ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/nightly-$VERSION")" ]]; do
+    n=$((n + 1))
+    VERSION="$FSTAR_DATE.$n"
+done
+TAG="nightly-$VERSION"
+BRANCH="$RELEASE_BRANCH-$VERSION"
+echo "Release: $TAG"
+output version "$VERSION"
 output tag "$TAG"
 output branch "$BRANCH"
 
@@ -114,7 +135,7 @@ else
     tree="$(git write-tree)"
     unset GIT_INDEX_FILE
     COMMIT="$(git commit-tree "$tree" ${old:+-p "$old"} \
-        -m "PAL nightly $DATE: FStarLang/pal@$SHA" -m "F* $FSTAR")"
+        -m "PAL nightly $VERSION: FStarLang/pal@$SHA" -m "F* $FSTAR")"
     echo "$RELEASE_BRANCH: new commit $COMMIT"
 fi
 output commit "$COMMIT"

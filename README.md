@@ -9,12 +9,16 @@ UTC (or manually, from the Actions tab). It takes the current commit of PAL
 `main`, and:
 
 1. stops, successfully, if the latest release is that commit already;
-2. fails if that commit does not pin the latest
-   [F\* nightly](https://github.com/FStarLang/FStar-nightly/releases)
-   (`opt/install-fstar.sh`);
-3. names the release after today's date (UTC): tag `nightly-<date>`;
+2. takes the [F\* nightly](https://github.com/FStarLang/FStar-nightly/releases)
+   that the commit pins (`opt/install-fstar.sh`), `nightly-<date>`, and fails if
+   it is not an F\* nightly, or if it is older than the one of the latest
+   release;
+3. names the release after the date of that F\* nightly, so that PAL
+   `nightly-<date>` always bundles F\* `nightly-<date>`: version `<date>`, or
+   `<date>.<n>` (n = 1, 2, ...) if that F\* nightly has releases already; tag
+   `nightly-<version>`;
 4. advances the `pal` branch (the release branch) to that commit, pushes it as
-   branch `pal-<date>` too, builds and tests the packages with PAL's scripts
+   branch `pal-<version>` too, builds and tests the packages with PAL's scripts
    (as PAL's `package.yml` does), and creates the release, with the sources of
    PAL (`pal-src-<commit>.tar.gz`), tagging the `pal` branch.
 
@@ -27,7 +31,7 @@ archives of a release do not have PAL's sources, but the release has them as
 an asset; or, to get them with git:
 
 ```sh
-git clone --branch nightly-<date> --recurse-submodules https://github.com/<owner>/pal-nightly.git
+git clone --branch nightly-<version> --recurse-submodules https://github.com/<owner>/pal-nightly.git
 ```
 
 ## Setup

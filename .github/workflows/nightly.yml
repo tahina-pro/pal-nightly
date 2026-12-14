@@ -6,24 +6,25 @@ name: PAL nightly
 # 1. If the latest release of this repository is PAL main already, stop
 #    (successfully). The commit of PAL main is taken once, by the prepare job:
 #    all jobs use it (needs.prepare.outputs.sha).
-# 2. Fail if PAL main does not pin the latest F* nightly (FStarLang/FStar-nightly).
-# 3. Name the release after today's date (UTC): tag nightly-<date>.
+# 2. Take the F* nightly that PAL main pins (opt/install-fstar.sh): fail if it
+#    is not an F* nightly (FStarLang/FStar-nightly), or if it is older than the
+#    one of the latest release.
+# 3. Name the release after the date of that F* nightly, so that PAL
+#    nightly-<date> always bundles F* nightly-<date>: version <date>, or
+#    <date>.<n> (n = 1, 2, ...) if that F* nightly has releases already; tag
+#    nightly-<version>.
 # 4. Advance the pal branch (the release branch: only a submodule, pal, of
-#    PAL) to PAL main, and push it as branch pal-<date> too; build the packages
-#    of PAL for each platform with PAL's scripts, test them, and release them,
-#    with the sources of PAL (which GitHub's source archives of the release, of
-#    the pal branch, do not include), tagging the pal branch.
+#    PAL) to PAL main, and push it as branch pal-<version> too; build the
+#    packages of PAL for each platform with PAL's scripts, test them, and
+#    release them, with the sources of PAL (which GitHub's source archives of
+#    the release, of the pal branch, do not include), tagging the pal branch.
 #
 # Steps 1 to 3 and the pushes of 4 are .github/scripts/prepare.sh. The build
 # and test jobs follow PAL's .github/workflows/package.yml (the pinned F*
 # nightly, opt/install-fstar.sh): keep them in sync with it.
 #
-# Schedule: F*'s nightly-schedule.yml dispatches its nightly build at 00:00
-# UTC, and the F* nightly, tagged with its publication date (UTC), was
-# published by 09:00 UTC for 197 of the latest 200 nightlies (all by 17:30
-# UTC). So run at 20:17 UTC, late enough that no F* nightly comes out after
-# PAL's on the same day, and early enough that a delayed scheduled run still
-# starts before midnight.
+# Schedule: the version does not depend on the time of the run. Run at 20:17
+# UTC, by when the F* nightly of the day, and PAL's bump to it, are usually out.
 
 on:
   schedule:
@@ -48,7 +49,7 @@ jobs:
       proceed: ${{ steps.prepare.outputs.proceed }}
       sha: ${{ steps.prepare.outputs.sha }}
       fstar: ${{ steps.prepare.outputs.fstar }}
-      date: ${{ steps.prepare.outputs.date }}
+      version: ${{ steps.prepare.outputs.version }}
       tag: ${{ steps.prepare.outputs.tag }}
       branch: ${{ steps.prepare.outputs.branch }}
       commit: ${{ steps.prepare.outputs.commit }}
@@ -338,7 +339,7 @@ jobs:
         SHA: ${{ needs.prepare.outputs.sha }}
         COMMIT: ${{ needs.prepare.outputs.commit }}
         FSTAR: ${{ needs.prepare.outputs.fstar }}
-        DATE: ${{ needs.prepare.outputs.date }}
+        VERSION: ${{ needs.prepare.outputs.version }}
         TAG: ${{ needs.prepare.outputs.tag }}
         BRANCH: ${{ needs.prepare.outputs.branch }}
       run: |
@@ -350,9 +351,9 @@ jobs:
         [[ "$n" == 4 ]] || { echo "::error::expected 4 packages, found $n"; exit 1; }
         [[ ${#srcs[@]} == 1 ]] || { echo "::error::expected 1 source archive, found ${#srcs[@]}"; exit 1; }
         cat > notes.md <<EOF
-        PAL nightly $DATE: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
+        PAL nightly $VERSION: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
 
         The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.
         EOF
         gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
-          --title "PAL nightly $DATE" --notes-file notes.md --latest dist/*
+          --title "PAL nightly $VERSION" --notes-file notes.md --latest dist/*
