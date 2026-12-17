@@ -3,24 +3,32 @@
 # Prepare a PAL nightly release, from a clone of this repository:
 #
 # 1. Take the commit of PAL main (or of PAL_REF) once and for all: it is the
-#    one of the whole release. If the latest release of this repository is already that commit
-#    (the pal submodule of its tag), there is nothing to do (proceed=false).
+#    one of the whole release. If the latest release of this repository is
+#    already that commit (the pal submodule of its tag), there is nothing to do
+#    (proceed=false). If PAL_REF is not main, the release is a pre-release:
+#    GitHub's latest release, against which releases are checked, is never a
+#    pre-release.
 # 2. Take the F* nightly that PAL pins (opt/install-fstar.sh), nightly-<date>:
-#    fail if it is not an F* nightly release, or if it is older than the one
-#    that the latest release pins (the versions would go backwards). Tell
+#    fail if it is not an F* nightly release, or, unless the release is a
+#    pre-release, if it is older than the one that the latest release pins
+#    (the versions would go backwards). Tell
 #    whether it has a macOS x86_64 package (F* sometimes fails to build it),
 #    without which the release has no macOS x86_64 package either.
 # 3. Name the release after the date of that F* nightly, so that PAL
 #    nightly-<date> always bundles F* nightly-<date>, whenever the release is
 #    made and whenever F* nightlies come out: version <date>, or <date>.<n>
 #    (n = 1, 2, ...) if there are releases of that F* nightly already; tag
-#    nightly-<version>.
+#    nightly-<version>. A pre-release is <date>-<commit> instead of <date>
+#    (<commit>: the first 7 digits of the SHA of PAL), so as not to take the
+#    names of the releases of main.
 # 4. Advance the release branch (pal: only a submodule, pal, of PAL, and its
 #    .gitmodules) to the commit, with a new commit unless it is there already,
-#    and push it as a new branch pal-<version> too.
+#    and push it as a new branch pal-<version> too. A pre-release does not
+#    advance the release branch: its commit, on top of the release branch, is
+#    only on branch pal-<version>.
 #
-# Outputs (to $GITHUB_OUTPUT): proceed, ref (PAL_REF), sha (of PAL), fstar,
-#   macos_x86_64 (true if the F* nightly has a macOS x86_64 package, false
+# Outputs (to $GITHUB_OUTPUT): proceed, ref (PAL_REF), prerelease (true or
+#   false), sha (of PAL), fstar, macos_x86_64 (true if the F* nightly has a macOS x86_64 package, false
 #   otherwise), version, tag, branch, commit (of the release branch, to tag).
 #
 # Environment: REPO (owner/name of this repository, required), GH_TOKEN (for
@@ -64,6 +72,13 @@ git fetch --no-tags --depth 1 "$PAL_URL" "$PAL_REF" ||
 SHA="$(git rev-parse --verify "FETCH_HEAD^{commit}")"
 echo "PAL $PAL_REF: $SHA"
 output ref "$PAL_REF"
+if [[ "$PAL_REF" == "$PAL_BRANCH" ]]; then
+    PRERELEASE=false
+else
+    PRERELEASE=true
+    echo "Pre-release: $PAL_REF is not $PAL_BRANCH"
+fi
+output prerelease "$PRERELEASE"
 output sha "$SHA"
 
 if latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>"$tmp/err")"; then
@@ -104,7 +119,7 @@ else
     MACOS_X86_64=false
     echo "::warning::F* $FSTAR has no macOS x86_64 package: the release will have none either."
 fi
-if [[ -n "$latest_sha" ]]; then
+if [[ -n "$latest_sha" && "$PRERELEASE" == false ]]; then
     latest_fstar_date="$(fstar_date "$latest_sha")"
     [[ -n "$latest_fstar_date" ]] ||
         error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $latest_sha (release $latest)"
@@ -117,11 +132,13 @@ output macos_x86_64 "$MACOS_X86_64"
 
 # --- 3. The release name ------------------------------------------------------------
 
-VERSION="$FSTAR_DATE"
+base="$FSTAR_DATE"
+[[ "$PRERELEASE" == false ]] || base="$FSTAR_DATE-${SHA:0:7}"
+VERSION="$base"
 n=0
 while [[ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/nightly-$VERSION")" ]]; do
     n=$((n + 1))
-    VERSION="$FSTAR_DATE.$n"
+    VERSION="$base.$n"
 done
 TAG="nightly-$VERSION"
 BRANCH="$RELEASE_BRANCH-$VERSION"
@@ -157,14 +174,14 @@ else
     [[ "$PAL_REF" == "$SHA" ]] || from=" ($PAL_REF)"
     COMMIT="$(git commit-tree "$tree" ${old:+-p "$old"} \
         -m "PAL nightly $VERSION: FStarLang/pal@$SHA$from" -m "F* $FSTAR")"
-    echo "$RELEASE_BRANCH: new commit $COMMIT"
+    echo "New commit on top of $RELEASE_BRANCH: $COMMIT"
 fi
 output commit "$COMMIT"
 
 old_branch="$(git ls-remote --heads "$REMOTE" "refs/heads/$BRANCH" | cut -f1)"
 args=()
 refspecs=()
-if [[ "$old" != "$COMMIT" ]]; then
+if [[ "$PRERELEASE" == false && "$old" != "$COMMIT" ]]; then
     args+=("--force-with-lease=refs/heads/$RELEASE_BRANCH:$old")
     refspecs+=("$COMMIT:refs/heads/$RELEASE_BRANCH")
 fi

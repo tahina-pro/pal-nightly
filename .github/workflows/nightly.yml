@@ -28,8 +28,10 @@ name: PAL nightly
 # macOS x86_64 package, which is built on an arm64 runner (see macos-x86_64).
 #
 # Manual runs (workflow_dispatch) can release another branch, tag or commit of
-# PAL than main (input ref): the same steps apply to it, and the release is
-# the latest one like any other.
+# PAL than main (input ref), as a pre-release: named <date>-<commit> (the
+# first 7 digits of the SHA of PAL) instead of <date>, without the check of
+# step 2 against the latest release (which is never a pre-release), and
+# without advancing the pal branch (only pushing pal-<version>).
 #
 # Schedule: the version does not depend on the time of the run. Run at 20:17
 # UTC, by when the F* nightly of the day, and PAL's bump to it, are usually out.
@@ -62,6 +64,7 @@ jobs:
     outputs:
       proceed: ${{ steps.prepare.outputs.proceed }}
       ref: ${{ steps.prepare.outputs.ref }}
+      prerelease: ${{ steps.prepare.outputs.prerelease }}
       sha: ${{ steps.prepare.outputs.sha }}
       fstar: ${{ steps.prepare.outputs.fstar }}
       macos_x86_64: ${{ steps.prepare.outputs.macos_x86_64 }}
@@ -494,6 +497,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         REF: ${{ needs.prepare.outputs.ref }}
+        PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         SHA: ${{ needs.prepare.outputs.sha }}
         COMMIT: ${{ needs.prepare.outputs.commit }}
         FSTAR: ${{ needs.prepare.outputs.fstar }}
@@ -517,12 +521,24 @@ jobs:
         fi
         from=""
         [[ "$REF" == main || "$REF" == "$SHA" ]] || from=" (\`$REF\`)"
+        branches="branch \`pal\` (also \`$BRANCH\`)"
+        pre=""
+        flags=(--latest)
+        title="PAL nightly $VERSION"
+        if [[ "$PRERELEASE" == true ]]; then
+          branches="branch \`$BRANCH\` (on top of branch \`pal\`)"
+          pre="
+
+        This is a pre-release, of PAL \`$REF\` instead of \`main\`."
+          flags=(--prerelease --latest=false)
+          title="PAL nightly $VERSION (pre-release)"
+        fi
         [[ "$n" == "$expected" ]] || { echo "::error::expected $expected packages, found $n"; exit 1; }
         [[ ${#srcs[@]} == 1 ]] || { echo "::error::expected 1 source archive, found ${#srcs[@]}"; exit 1; }
         cat > notes.md <<EOF
         PAL nightly $VERSION: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA)$from, with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
 
-        The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.$missing
+        The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of $branches, with PAL as submodule \`pal\`: GitHub's source code archives do not include it.$missing$pre
         EOF
         gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
-          --title "PAL nightly $VERSION" --notes-file notes.md --latest dist/*
+          --title "$title" --notes-file notes.md "${flags[@]}" dist/*
