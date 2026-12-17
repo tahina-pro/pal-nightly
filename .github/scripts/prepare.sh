@@ -2,8 +2,8 @@
 #
 # Prepare a PAL nightly release, from a clone of this repository:
 #
-# 1. Take the commit of PAL main once and for all: it is the one of the whole
-#    release. If the latest release of this repository is already that commit
+# 1. Take the commit of PAL main (or of PAL_REF) once and for all: it is the
+#    one of the whole release. If the latest release of this repository is already that commit
 #    (the pal submodule of its tag), there is nothing to do (proceed=false).
 # 2. Take the F* nightly that PAL pins (opt/install-fstar.sh), nightly-<date>:
 #    fail if it is not an F* nightly release, or if it is older than the one
@@ -19,12 +19,14 @@
 #    .gitmodules) to the commit, with a new commit unless it is there already,
 #    and push it as a new branch pal-<version> too.
 #
-# Outputs (to $GITHUB_OUTPUT): proceed, sha (of PAL), fstar, macos_x86_64
-#   (true if the F* nightly has a macOS x86_64 package, false otherwise),
-#   version, tag, branch, commit (of the release branch, to tag).
+# Outputs (to $GITHUB_OUTPUT): proceed, ref (PAL_REF), sha (of PAL), fstar,
+#   macos_x86_64 (true if the F* nightly has a macOS x86_64 package, false
+#   otherwise), version, tag, branch, commit (of the release branch, to tag).
 #
 # Environment: REPO (owner/name of this repository, required), GH_TOKEN (for
-#   the GitHub API), PAL_URL, PAL_BRANCH, FSTAR_NIGHTLY_REPO, RELEASE_BRANCH,
+#   the GitHub API), PAL_URL, PAL_BRANCH (the branch that the submodule
+#   tracks, default: main), PAL_REF (the branch, tag or full commit SHA of PAL
+#   to release, default: PAL_BRANCH), FSTAR_NIGHTLY_REPO, RELEASE_BRANCH,
 #   SUBMODULE (the path of the submodule, default: pal), REMOTE (the git remote
 #   of this repository, default: origin), DRY_RUN=1 (do not push).
 
@@ -34,6 +36,7 @@ set -euo pipefail
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/stdout}"
 PAL_URL="${PAL_URL:-https://github.com/FStarLang/pal.git}"
 PAL_BRANCH="${PAL_BRANCH:-main}"
+PAL_REF="${PAL_REF:-$PAL_BRANCH}"
 FSTAR_NIGHTLY_REPO="${FSTAR_NIGHTLY_REPO:-FStarLang/FStar-nightly}"
 RELEASE_BRANCH="${RELEASE_BRANCH:-pal}"
 SUBMODULE="${SUBMODULE:-pal}"
@@ -52,9 +55,15 @@ trap 'rm -rf "$tmp"' EXIT
 
 # --- 1. The PAL commit, and the latest release ----------------------------------
 
-SHA="$(git ls-remote "$PAL_URL" "refs/heads/$PAL_BRANCH" | cut -f1)"
-[[ -n "$SHA" ]] || error "no branch $PAL_BRANCH in $PAL_URL"
-echo "PAL $PAL_BRANCH: $SHA"
+# A branch, a tag or a full commit SHA (git fetch resolves them), not a refspec.
+[[ "$PAL_REF" =~ ^[0-9a-f]{40}$ ]] || git check-ref-format --allow-onelevel "$PAL_REF" ||
+    error "PAL_REF ($PAL_REF) is neither a branch or tag name nor a full commit SHA"
+[[ "$PAL_REF" != [-+]* ]] || error "PAL_REF ($PAL_REF) cannot begin with - or +"
+git fetch --no-tags --depth 1 "$PAL_URL" "$PAL_REF" ||
+    error "no branch, tag or commit $PAL_REF in $PAL_URL"
+SHA="$(git rev-parse --verify "FETCH_HEAD^{commit}")"
+echo "PAL $PAL_REF: $SHA"
+output ref "$PAL_REF"
 output sha "$SHA"
 
 if latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>"$tmp/err")"; then
@@ -69,7 +78,7 @@ else
     error "cannot get the latest release of $REPO: $(cat "$tmp/err")"
 fi
 if [[ "$latest_sha" == "$SHA" ]]; then
-    echo "::notice::The latest release, $latest, is already PAL $PAL_BRANCH ($SHA): nothing to do."
+    echo "::notice::The latest release, $latest, is already PAL $PAL_REF ($SHA): nothing to do."
     output proceed false
     exit 0
 fi
@@ -88,7 +97,7 @@ FSTAR_DATE="$(fstar_date "$SHA")"
 FSTAR="nightly-$FSTAR_DATE"
 echo "F* nightly: $FSTAR"
 fstar_assets="$(gh api "repos/$FSTAR_NIGHTLY_REPO/releases/tags/$FSTAR" --jq '.assets[].name')" ||
-    error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, which is not a release of $FSTAR_NIGHTLY_REPO"
+    error "PAL $PAL_REF ($SHA) uses F* $FSTAR, which is not a release of $FSTAR_NIGHTLY_REPO"
 if grep -qxF fstar-Darwin-x86_64.tar.gz <<<"$fstar_assets"; then
     MACOS_X86_64=true
 else
@@ -101,7 +110,7 @@ if [[ -n "$latest_sha" ]]; then
         error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $latest_sha (release $latest)"
     echo "The latest release, $latest, uses F* nightly-$latest_fstar_date"
     [[ ! "$FSTAR_DATE" < "$latest_fstar_date" ]] ||
-        error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, older than nightly-$latest_fstar_date of the latest release, $latest"
+        error "PAL $PAL_REF ($SHA) uses F* $FSTAR, older than nightly-$latest_fstar_date of the latest release, $latest"
 fi
 output fstar "$FSTAR"
 output macos_x86_64 "$MACOS_X86_64"
@@ -144,8 +153,10 @@ else
     git update-index --add --cacheinfo "160000,$SHA,$SUBMODULE"
     tree="$(git write-tree)"
     unset GIT_INDEX_FILE
+    from=""
+    [[ "$PAL_REF" == "$SHA" ]] || from=" ($PAL_REF)"
     COMMIT="$(git commit-tree "$tree" ${old:+-p "$old"} \
-        -m "PAL nightly $VERSION: FStarLang/pal@$SHA" -m "F* $FSTAR")"
+        -m "PAL nightly $VERSION: FStarLang/pal@$SHA$from" -m "F* $FSTAR")"
     echo "$RELEASE_BRANCH: new commit $COMMIT"
 fi
 output commit "$COMMIT"

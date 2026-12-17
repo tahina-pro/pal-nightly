@@ -6,7 +6,8 @@ see the [releases](../../releases).
 
 The [PAL nightly workflow](.github/workflows/nightly.yml) runs daily at 20:17
 UTC (or manually, from the Actions tab). It takes the current commit of PAL
-`main`, and:
+`main` (or, when run manually, of the PAL branch, tag or full commit SHA given
+as input `ref`), and:
 
 1. stops, successfully, if the latest release is that commit already;
 2. takes the [F\* nightly](https://github.com/FStarLang/FStar-nightly/releases)
@@ -31,7 +32,7 @@ does not, the release has no macOS x86_64 package either.
 
 The `pal` branch has no files of PAL: only a git submodule, `pal`, of PAL
 (and its `.gitmodules`). Each nightly release adds a commit to it, which
-advances the submodule to PAL `main`, and tags it. So GitHub's "Source code"
+advances the submodule to the released commit of PAL, and tags it. So GitHub's "Source code"
 archives of a release do not have PAL's sources, but the release has them as
 an asset; or, to get them with git:
 

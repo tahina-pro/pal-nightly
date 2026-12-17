@@ -3,10 +3,11 @@ name: PAL nightly
 # Releases binary packages of PAL (https://github.com/FStarLang/pal) main,
 # nightly:
 #
-# 1. If the latest release of this repository is PAL main already, stop
-#    (successfully). The commit of PAL main is taken once, by the prepare job:
-#    all jobs use it (needs.prepare.outputs.sha).
-# 2. Take the F* nightly that PAL main pins (opt/install-fstar.sh): fail if it
+# 1. If the latest release of this repository is PAL main (or the input ref of
+#    a manual run, see below) already, stop (successfully). The commit of PAL
+#    is taken once, by the prepare job: all jobs use it
+#    (needs.prepare.outputs.sha).
+# 2. Take the F* nightly that this commit pins (opt/install-fstar.sh): fail if it
 #    is not an F* nightly (FStarLang/FStar-nightly), or if it is older than the
 #    one of the latest release.
 # 3. Name the release after the date of that F* nightly, so that PAL
@@ -14,7 +15,7 @@ name: PAL nightly
 #    <date>.<n> (n = 1, 2, ...) if that F* nightly has releases already; tag
 #    nightly-<version>.
 # 4. Advance the pal branch (the release branch: only a submodule, pal, of
-#    PAL) to PAL main, and push it as branch pal-<version> too; build the
+#    PAL) to this commit, and push it as branch pal-<version> too; build the
 #    packages of PAL for each platform with PAL's scripts, test them, and
 #    release them, with the sources of PAL (which GitHub's source archives of
 #    the release, of the pal branch, do not include), tagging the pal branch.
@@ -26,6 +27,10 @@ name: PAL nightly
 # nightly, opt/install-fstar.sh): keep them in sync with it, except for the
 # macOS x86_64 package, which is built on an arm64 runner (see macos-x86_64).
 #
+# Manual runs (workflow_dispatch) can release another branch, tag or commit of
+# PAL than main (input ref): the same steps apply to it, and the release is
+# the latest one like any other.
+#
 # Schedule: the version does not depend on the time of the run. Run at 20:17
 # UTC, by when the F* nightly of the day, and PAL's bump to it, are usually out.
 
@@ -33,6 +38,12 @@ on:
   schedule:
     - cron: '17 20 * * *'
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'PAL branch, tag or full commit SHA to release'
+        type: string
+        default: main
+        required: true
 
 permissions:
   contents: write
@@ -50,6 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       proceed: ${{ steps.prepare.outputs.proceed }}
+      ref: ${{ steps.prepare.outputs.ref }}
       sha: ${{ steps.prepare.outputs.sha }}
       fstar: ${{ steps.prepare.outputs.fstar }}
       macos_x86_64: ${{ steps.prepare.outputs.macos_x86_64 }}
@@ -60,9 +72,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Check PAL main and F* nightly, push the branches
+    - name: Check PAL and F* nightly, push the branches
       id: prepare
       env:
+        PAL_REF: ${{ inputs.ref || 'main' }}
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
       run: ./.github/scripts/prepare.sh
@@ -480,6 +493,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
+        REF: ${{ needs.prepare.outputs.ref }}
         SHA: ${{ needs.prepare.outputs.sha }}
         COMMIT: ${{ needs.prepare.outputs.commit }}
         FSTAR: ${{ needs.prepare.outputs.fstar }}
@@ -501,10 +515,12 @@ jobs:
 
         There is no macOS x86_64 package: F* $FSTAR has none."
         fi
+        from=""
+        [[ "$REF" == main || "$REF" == "$SHA" ]] || from=" (\`$REF\`)"
         [[ "$n" == "$expected" ]] || { echo "::error::expected $expected packages, found $n"; exit 1; }
         [[ ${#srcs[@]} == 1 ]] || { echo "::error::expected 1 source archive, found ${#srcs[@]}"; exit 1; }
         cat > notes.md <<EOF
-        PAL nightly $VERSION: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
+        PAL nightly $VERSION: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA)$from, with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
 
         The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.$missing
         EOF
