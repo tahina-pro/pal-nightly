@@ -20,7 +20,8 @@
 #    (n = 1, 2, ...) if there are releases of that F* nightly already; tag
 #    nightly-<version>. A pre-release is <date>-<commit> instead of <date>
 #    (<commit>: the first 7 digits of the SHA of PAL), so as not to take the
-#    names of the releases of main.
+#    names of the releases of main; and fail if there is one of the commit
+#    already (the pal submodule of the tag of a <date>-<commit>[.<n>]).
 # 4. Advance the release branch (pal: only a submodule, pal, of PAL, and its
 #    .gitmodules) to the commit, with a new commit unless it is there already,
 #    and push it as a new branch pal-<version> too. A pre-release does not
@@ -139,6 +140,12 @@ base="$FSTAR_DATE"
 VERSION="$base"
 n=0
 while [[ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/nightly-$VERSION")" ]]; do
+    if [[ "$PRERELEASE" == true ]]; then
+        git fetch --no-tags --depth 1 "$REMOTE" "refs/tags/nightly-$VERSION"
+        tag_sha="$(git ls-tree FETCH_HEAD -- "$SUBMODULE" | awk '$1 == "160000" { print $3 }')"
+        [[ "$tag_sha" != "$SHA" ]] ||
+            error "PAL $PAL_REF ($SHA) has a pre-release already: nightly-$VERSION"
+    fi
     n=$((n + 1))
     VERSION="$base.$n"
 done

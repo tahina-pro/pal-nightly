@@ -28,7 +28,7 @@ version `<date>-<commit>` (the first 7 digits of the SHA of PAL) instead of
 `<date>`, not checked against the latest release in step 2 (GitHub's latest
 release is never a pre-release, so later releases of `main` are not checked
 against it either), and on branch `pal-<version>` only, without advancing the
-`pal` branch.
+`pal` branch. It fails if there is a pre-release of that commit already.
 
 The macOS x86_64 package is built on an arm64 runner, under Rosetta 2, with
 LLVM cross-compiled for x86_64 (cached), since Homebrew no longer supports
