@@ -7,7 +7,9 @@
 #    (the pal submodule of its tag), there is nothing to do (proceed=false).
 # 2. Take the F* nightly that PAL pins (opt/install-fstar.sh), nightly-<date>:
 #    fail if it is not an F* nightly release, or if it is older than the one
-#    that the latest release pins (the versions would go backwards).
+#    that the latest release pins (the versions would go backwards). Tell
+#    whether it has a macOS x86_64 package (F* sometimes fails to build it),
+#    without which the release has no macOS x86_64 package either.
 # 3. Name the release after the date of that F* nightly, so that PAL
 #    nightly-<date> always bundles F* nightly-<date>, whenever the release is
 #    made and whenever F* nightlies come out: version <date>, or <date>.<n>
@@ -17,8 +19,9 @@
 #    .gitmodules) to the commit, with a new commit unless it is there already,
 #    and push it as a new branch pal-<version> too.
 #
-# Outputs (to $GITHUB_OUTPUT): proceed, sha (of PAL), fstar, version, tag,
-#   branch, commit (of the release branch, to tag).
+# Outputs (to $GITHUB_OUTPUT): proceed, sha (of PAL), fstar, macos_x86_64
+#   (true if the F* nightly has a macOS x86_64 package, false otherwise),
+#   version, tag, branch, commit (of the release branch, to tag).
 #
 # Environment: REPO (owner/name of this repository, required), GH_TOKEN (for
 #   the GitHub API), PAL_URL, PAL_BRANCH, FSTAR_NIGHTLY_REPO, RELEASE_BRANCH,
@@ -84,8 +87,14 @@ FSTAR_DATE="$(fstar_date "$SHA")"
 [[ -n "$FSTAR_DATE" ]] || error "cannot find the F* nightly version in opt/install-fstar.sh of PAL $SHA"
 FSTAR="nightly-$FSTAR_DATE"
 echo "F* nightly: $FSTAR"
-gh api "repos/$FSTAR_NIGHTLY_REPO/releases/tags/$FSTAR" --jq .tag_name >/dev/null ||
+fstar_assets="$(gh api "repos/$FSTAR_NIGHTLY_REPO/releases/tags/$FSTAR" --jq '.assets[].name')" ||
     error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, which is not a release of $FSTAR_NIGHTLY_REPO"
+if grep -qxF fstar-Darwin-x86_64.tar.gz <<<"$fstar_assets"; then
+    MACOS_X86_64=true
+else
+    MACOS_X86_64=false
+    echo "::warning::F* $FSTAR has no macOS x86_64 package: the release will have none either."
+fi
 if [[ -n "$latest_sha" ]]; then
     latest_fstar_date="$(fstar_date "$latest_sha")"
     [[ -n "$latest_fstar_date" ]] ||
@@ -95,6 +104,7 @@ if [[ -n "$latest_sha" ]]; then
         error "PAL $PAL_BRANCH ($SHA) uses F* $FSTAR, older than nightly-$latest_fstar_date of the latest release, $latest"
 fi
 output fstar "$FSTAR"
+output macos_x86_64 "$MACOS_X86_64"
 
 # --- 3. The release name ------------------------------------------------------------
 

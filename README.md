@@ -22,6 +22,11 @@ UTC (or manually, from the Actions tab). It takes the current commit of PAL
    (as PAL's `package.yml` does), and creates the release, with the sources of
    PAL (`pal-src-<commit>.tar.gz`), tagging the `pal` branch.
 
+The macOS x86_64 package is built on an arm64 runner, under Rosetta 2, with
+LLVM cross-compiled for x86_64 (cached), since Homebrew no longer supports
+macOS on Intel; and only if the F\* nightly has a macOS x86_64 package: if it
+does not, the release has no macOS x86_64 package either.
+
 ## The `pal` branch
 
 The `pal` branch has no files of PAL: only a git submodule, `pal`, of PAL

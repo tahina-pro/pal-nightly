@@ -18,10 +18,13 @@ name: PAL nightly
 #    packages of PAL for each platform with PAL's scripts, test them, and
 #    release them, with the sources of PAL (which GitHub's source archives of
 #    the release, of the pal branch, do not include), tagging the pal branch.
+#    If the F* nightly has no macOS x86_64 package (F* sometimes fails to
+#    build it), skip PAL's macOS x86_64 package: the release has the others.
 #
 # Steps 1 to 3 and the pushes of 4 are .github/scripts/prepare.sh. The build
 # and test jobs follow PAL's .github/workflows/package.yml (the pinned F*
-# nightly, opt/install-fstar.sh): keep them in sync with it.
+# nightly, opt/install-fstar.sh): keep them in sync with it, except for the
+# macOS x86_64 package, which is built on an arm64 runner (see macos-x86_64).
 #
 # Schedule: the version does not depend on the time of the run. Run at 20:17
 # UTC, by when the F* nightly of the day, and PAL's bump to it, are usually out.
@@ -49,6 +52,7 @@ jobs:
       proceed: ${{ steps.prepare.outputs.proceed }}
       sha: ${{ steps.prepare.outputs.sha }}
       fstar: ${{ steps.prepare.outputs.fstar }}
+      macos_x86_64: ${{ steps.prepare.outputs.macos_x86_64 }}
       version: ${{ steps.prepare.outputs.version }}
       tag: ${{ steps.prepare.outputs.tag }}
       branch: ${{ steps.prepare.outputs.branch }}
@@ -142,13 +146,7 @@ jobs:
   macos:
     needs: prepare
     if: needs.prepare.outputs.proceed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - { runner: macos-26, arch: arm64 }
-        - { runner: macos-26-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     steps:
     - uses: actions/checkout@v4
       with:
@@ -176,19 +174,13 @@ jobs:
 
     - uses: actions/upload-artifact@v4
       with:
-        name: pal-macos-${{ matrix.arch }}
+        name: pal-macos-arm64
         path: dist/pal-*.tar.gz*
 
   macos-test:
-    # Fresh runners, without Homebrew's LLVM or F*.
+    # A fresh runner, without Homebrew's LLVM or F*.
     needs: [prepare, macos]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - { runner: macos-26, arch: arm64 }
-        - { runner: macos-26-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     steps:
     - uses: actions/checkout@v4
       with:
@@ -197,7 +189,149 @@ jobs:
 
     - uses: actions/download-artifact@v4
       with:
-        name: pal-macos-${{ matrix.arch }}
+        name: pal-macos-arm64
+        path: dist
+
+    - name: Test package (translate and verify)
+      run: VERIFY=1 make package-test
+
+  macos-x86_64:
+    # Homebrew no longer supports macOS on Intel (no bottles: building its LLVM
+    # takes longer than a job may run), so build on an arm64 runner, as F*
+    # does its x86_64 package: every step but the LLVM build runs as x86_64,
+    # under Rosetta 2. A process translated by Rosetta runs the x86_64 code of
+    # the universal programs that it starts (bash, make, Apple's clang, ...),
+    # and uname -m says x86_64, so PAL's scripts, the x86_64 Rust toolchain and
+    # install-fstar.sh all build and fetch for x86_64.
+    #
+    # LLVM: neither Homebrew nor LLVM's releases have macOS x86_64 binaries
+    # any more. So cross-compile the shared libraries of LLVM and clang that
+    # PAL links, the headers and llvm-config (natively, with Apple's clang,
+    # -arch x86_64), the same version as Homebrew's llvm (for the arm64
+    # package), and cache them. They link the system libc++, as Homebrew's do.
+    #
+    # Only if the F* nightly has a macOS x86_64 package (its F* and z3 link
+    # only the system's libraries).
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true' && needs.prepare.outputs.macos_x86_64 == 'true'
+    runs-on: macos-26
+    timeout-minutes: 345
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.3'
+    defaults:
+      run:
+        shell: arch -x86_64 /bin/bash -e {0}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: FStarLang/pal
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - name: Install Rosetta
+      shell: bash
+      run: |
+        sudo softwareupdate --install-rosetta --agree-to-license
+        test "$(arch -x86_64 /usr/bin/uname -m)" = x86_64
+
+    - name: Find the LLVM version of Homebrew
+      id: llvm
+      shell: bash
+      run: |
+        version="$(curl -fsSL --retry 3 https://formulae.brew.sh/api/formula/llvm.json | jq -r .versions.stable)"
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad LLVM version: $version"; exit 1; }
+        echo "LLVM $version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "LLVM_PREFIX=$HOME/llvm-x86_64" >> "$GITHUB_ENV"
+
+    - name: Restore LLVM
+      id: llvm-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.LLVM_PREFIX }}
+        key: llvm-${{ steps.llvm.outputs.version }}-macos-x86_64-${{ env.MACOSX_DEPLOYMENT_TARGET }}-v1
+
+    # Native (arm64) cmake, ninja and Apple clang, targeting x86_64; the build
+    # runs its x86_64 tablegen under Rosetta. Without the optional
+    # dependencies, which Homebrew's (arm64) libraries would provide otherwise.
+    - name: Build LLVM
+      if: steps.llvm-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.llvm.outputs.version }}
+      run: |
+        brew install ninja
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o llvm.tar.xz \
+          "https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION/llvm-project-$VERSION.src.tar.xz"
+        tar xJf llvm.tar.xz
+        cmake -G Ninja -S "llvm-project-$VERSION.src/llvm" -B llvm-build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$LLVM_PREFIX" \
+          -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+          -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+          -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+          -DLLVM_ENABLE_PROJECTS=clang \
+          -DLLVM_TARGETS_TO_BUILD="X86;AArch64" \
+          -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON -DCLANG_LINK_CLANG_DYLIB=ON \
+          -DLLVM_ENABLE_RTTI=ON -DLLVM_ENABLE_EH=ON \
+          -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
+          -DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF \
+          -DCLANG_ENABLE_ARCMT=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+          -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_Z3_SOLVER=OFF \
+          -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_LIBPFM=OFF
+        ninja -C llvm-build install-LLVM install-clang-cpp install-llvm-config \
+          install-llvm-headers install-clang-headers install-clang-resource-headers
+        for f in "$LLVM_PREFIX"/lib/libLLVM.dylib "$LLVM_PREFIX"/lib/libclang-cpp.dylib "$LLVM_PREFIX"/bin/llvm-config; do
+          echo "$f: $(lipo -archs "$f")"; test "$(lipo -archs "$f")" = x86_64
+        done
+        otool -L "$LLVM_PREFIX"/lib/libLLVM.dylib "$LLVM_PREFIX"/lib/libclang-cpp.dylib
+
+    - name: Save LLVM
+      if: steps.llvm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.LLVM_PREFIX }}
+        key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
+
+    - name: Check LLVM
+      run: |
+        test "$(uname -m)" = x86_64
+        echo "LLVM_CONFIG=$LLVM_PREFIX/bin/llvm-config" >> "$GITHUB_ENV"
+        "$LLVM_PREFIX/bin/llvm-config" --version --libs --shared-mode
+
+    - name: Install Rust (x86_64)
+      run: |
+        rustup toolchain install stable-x86_64-apple-darwin --profile minimal --force-non-host
+        rustup default stable-x86_64-apple-darwin
+        rustc -vV
+        test "$(lipo -archs "$(rustup which rustc)")" = x86_64
+
+    - name: Install F*
+      run: ./opt/install-fstar.sh --dest "$RUNNER_TEMP/fstar" --no-link
+
+    - name: Build package
+      run: |
+        make package PACKAGE_OPTS="--fstar $RUNNER_TEMP/fstar"
+        ls dist/pal-*-macos-x86_64.tar.gz
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: pal-macos-x86_64
+        path: dist/pal-*.tar.gz*
+
+  macos-x86_64-test:
+    # A fresh Intel runner (no Homebrew needed).
+    needs: [prepare, macos-x86_64]
+    runs-on: macos-26-intel
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: FStarLang/pal
+        ref: ${{ needs.prepare.outputs.sha }}
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: pal-macos-x86_64
         path: dist
 
     - name: Test package (translate and verify)
@@ -322,8 +456,18 @@ jobs:
       run: ./opt/package-test.ps1 (Get-Item dist/pal-*.zip).FullName -Target x86_64-pc-windows-msvc
 
   release:
-    # Only if all the packages were built and tested.
-    needs: [prepare, test, macos-test, windows-test, windows-msvc-test]
+    # Only if all the packages were built and tested; but without the macOS
+    # x86_64 package if the F* nightly has none (macos-x86_64-test skipped).
+    needs: [prepare, test, macos-test, macos-x86_64-test, windows-test, windows-msvc-test]
+    if: >-
+      ${{ !cancelled()
+      && needs.test.result == 'success'
+      && needs.macos-test.result == 'success'
+      && needs.windows-test.result == 'success'
+      && needs.windows-msvc-test.result == 'success'
+      && (needs.macos-x86_64-test.result == 'success'
+      || (needs.prepare.outputs.macos_x86_64 == 'false'
+      && needs.macos-x86_64-test.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/download-artifact@v4
@@ -342,18 +486,27 @@ jobs:
         VERSION: ${{ needs.prepare.outputs.version }}
         TAG: ${{ needs.prepare.outputs.tag }}
         BRANCH: ${{ needs.prepare.outputs.branch }}
+        MACOS_X86_64: ${{ needs.prepare.outputs.macos_x86_64 }}
       run: |
         ls -l dist
         shopt -s nullglob
         srcs=(dist/pal-src-*.tar.gz)
         pkgs=(dist/pal-*.tar.gz dist/pal-*.zip)
         n=$(( ${#pkgs[@]} - ${#srcs[@]} ))
-        [[ "$n" == 4 ]] || { echo "::error::expected 4 packages, found $n"; exit 1; }
+        expected=4
+        missing=""
+        if [[ "$MACOS_X86_64" != true ]]; then
+          expected=3
+          missing="
+
+        There is no macOS x86_64 package: F* $FSTAR has none."
+        fi
+        [[ "$n" == "$expected" ]] || { echo "::error::expected $expected packages, found $n"; exit 1; }
         [[ ${#srcs[@]} == 1 ]] || { echo "::error::expected 1 source archive, found ${#srcs[@]}"; exit 1; }
         cat > notes.md <<EOF
         PAL nightly $VERSION: binary packages of [FStarLang/pal@${SHA:0:12}](https://github.com/FStarLang/pal/commit/$SHA), with F* [$FSTAR](https://github.com/FStarLang/FStar-nightly/releases/tag/$FSTAR) and z3 bundled.
 
-        The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.
+        The sources of PAL are in \`pal-src-${SHA:0:7}.tar.gz\`. The tag is a commit of branch \`pal\` (also \`$BRANCH\`), with PAL as submodule \`pal\`: GitHub's source code archives do not include it.$missing
         EOF
         gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
           --title "PAL nightly $VERSION" --notes-file notes.md --latest dist/*
