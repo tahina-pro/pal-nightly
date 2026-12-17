@@ -315,12 +315,25 @@ jobs:
         echo "LLVM_CONFIG=$LLVM_PREFIX/bin/llvm-config" >> "$GITHUB_ENV"
         "$LLVM_PREFIX/bin/llvm-config" --version --libs --shared-mode
 
+    # rustup is arm64 (even under arch -x86_64), so it refuses to make the
+    # x86_64 toolchain the default (only install has --force-non-host): put
+    # the toolchain's own cargo and rustc first in PATH instead.
     - name: Install Rust (x86_64)
       run: |
-        rustup toolchain install stable-x86_64-apple-darwin --profile minimal --force-non-host
-        rustup default stable-x86_64-apple-darwin
+        toolchain=stable-x86_64-apple-darwin
+        rustup toolchain install "$toolchain" --profile minimal --force-non-host
+        bin="$(rustup show home)/toolchains/$toolchain/bin"
+        test "$(lipo -archs "$bin/rustc")" = x86_64
+        test "$(lipo -archs "$bin/cargo")" = x86_64
+        echo "$bin" >> "$GITHUB_PATH"
+        echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+
+    - name: Check Rust (x86_64)
+      run: |
+        command -v cargo rustc
         rustc -vV
-        test "$(lipo -archs "$(rustup which rustc)")" = x86_64
+        rustc -vV | grep -qx 'host: x86_64-apple-darwin'
+        cargo -V
 
     - name: Install F*
       run: ./opt/install-fstar.sh --dest "$RUNNER_TEMP/fstar" --no-link
