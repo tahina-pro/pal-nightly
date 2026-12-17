@@ -25,7 +25,9 @@
 #    .gitmodules) to the commit, with a new commit unless it is there already,
 #    and push it as a new branch pal-<version> too. A pre-release does not
 #    advance the release branch: its commit, on top of the release branch, is
-#    only on branch pal-<version>.
+#    only on branch pal-<version>. Since there is no tag nightly-<version>
+#    yet, an existing branch pal-<version> is left over from a run that failed
+#    before releasing: overwrite it.
 #
 # Outputs (to $GITHUB_OUTPUT): proceed, ref (PAL_REF), prerelease (true or
 #   false), sha (of PAL), fstar, macos_x86_64 (true if the F* nightly has a macOS x86_64 package, false
@@ -189,7 +191,9 @@ if [[ -z "$old_branch" ]]; then
     args+=("--force-with-lease=refs/heads/$BRANCH:")
     refspecs+=("$COMMIT:refs/heads/$BRANCH")
 elif [[ "$old_branch" != "$COMMIT" ]]; then
-    error "branch $BRANCH already exists, at $old_branch instead of $COMMIT"
+    echo "::notice::Overwriting branch $BRANCH ($old_branch), left over from a run that failed before releasing $TAG"
+    args+=("--force-with-lease=refs/heads/$BRANCH:$old_branch")
+    refspecs+=("$COMMIT:refs/heads/$BRANCH")
 fi
 if [[ ${#refspecs[@]} -gt 0 ]]; then
     [[ "$DRY_RUN" != 1 ]] || args+=(--dry-run)
